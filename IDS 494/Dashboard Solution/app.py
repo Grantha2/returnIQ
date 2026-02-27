@@ -2,9 +2,6 @@ import sqlite3
 import io
 import os
 import sys
-import json
-import time
-import threading
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -22,23 +19,9 @@ from etl.upload_handler import (
     SHOPIFY_COLS, RETURNS_COLS, WMS_COLS,
     get_template_df, validate_upload, rebuild_from_uploads,
 )
+from analytics.agent import generate_recommendations
 
 
-DEBUG_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug-e90e93.log")
-
-
-def _agent_debug_log(hypothesis_id, location, message, data, run_id="pre-fix"):
-    payload = {
-        "sessionId": "e90e93",
-        "runId": run_id,
-        "hypothesisId": hypothesis_id,
-        "location": location,
-        "message": message,
-        "data": data,
-        "timestamp": int(time.time() * 1000),
-    }
-    with open(DEBUG_LOG_PATH, "a", encoding="utf-8") as f:
-        f.write(json.dumps(payload) + "\n")
 
 # ─────────────────────────────────────────────
 # Color palette — single source of truth
@@ -341,22 +324,9 @@ section[data-testid="stSidebar"] .stDateInput label {
 # ─────────────────────────────────────────────
 @st.cache_resource
 def init_db():
-    from etl.schema import create_schema
+    from etl.schema import create_schema, ensure_views
     from synthetic.generate_data import generate
 
-    # region agent log
-    _agent_debug_log(
-        "H1_H2_H3_H4_H5",
-        "app.py:init_db:entry",
-        "init_db_entry",
-        {
-            "pid": os.getpid(),
-            "thread_id": threading.get_ident(),
-            "db_exists": os.path.exists(DB_PATH),
-            "db_path": DB_PATH,
-        },
-    )
-    # endregion
     needs_regen = False
     if not os.path.exists(DB_PATH):
         needs_regen = True
@@ -368,46 +338,12 @@ def init_db():
                 ).fetchone()
                 if row is None or row[0] != DB_VERSION:
                     needs_regen = True
-        except Exception as exc:
-            # region agent log
-            _agent_debug_log(
-                "H2_H3",
-                "app.py:init_db:meta_check_exception",
-                "meta_version_check_exception",
-                {"error_type": type(exc).__name__, "error": str(exc)},
-            )
-            # endregion
+        except Exception:
             needs_regen = True
-
-    # region agent log
-    _agent_debug_log(
-        "H1_H2_H3_H4",
-        "app.py:init_db:regen_decision",
-        "regen_decision",
-        {"needs_regen": needs_regen, "db_exists": os.path.exists(DB_PATH)},
-    )
-    # endregion
 
     if needs_regen:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-        # region agent log
-        _agent_debug_log(
-            "H1",
-            "app.py:init_db:skip_remove",
-            "skip_db_file_delete_rebuild_in_place",
-            {"db_exists": os.path.exists(DB_PATH)},
-            run_id="post-fix",
-        )
-        # endregion
         with sqlite3.connect(DB_PATH) as conn:
-            # region agent log
-            _agent_debug_log(
-                "H2_H3",
-                "app.py:init_db:after_connect",
-                "opened_db_for_regen",
-                {"pid": os.getpid(), "thread_id": threading.get_ident()},
-            )
-            # endregion
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)"
             )
@@ -417,15 +353,10 @@ def init_db():
             )
             create_schema(conn)
             generate(conn)
-            # region agent log
-            _agent_debug_log(
-                "H1_H2_H3",
-                "app.py:init_db:regen_complete",
-                "regen_completed_in_place",
-                {"db_path": DB_PATH},
-                run_id="post-fix",
-            )
-            # endregion
+
+    # Always ensure views are current (idempotent, no data change)
+    with sqlite3.connect(DB_PATH) as conn:
+        ensure_views(conn)
 
     return True
 
@@ -438,6 +369,10 @@ init_db()
 # ─────────────────────────────────────────────
 if "data_mode" not in st.session_state:
     st.session_state["data_mode"] = "demo"
+if "ai_recommendations" not in st.session_state:
+    st.session_state["ai_recommendations"] = None
+if "ai_error" not in st.session_state:
+    st.session_state["ai_error"] = None
 
 
 # ─────────────────────────────────────────────
@@ -530,6 +465,45 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
+    st.markdown("---")
+    st.markdown('<div class="sidebar-title">▸ AI Insights</div>', unsafe_allow_html=True)
+
+    ai_api_key = st.text_input(
+        "Anthropic API Key",
+        type="password",
+        placeholder="sk-ant-...",
+        help="Enter your Anthropic API key to enable AI-powered recommendations",
+    )
+
+    ai_instructions = st.text_area(
+        "Focus area (optional)",
+        placeholder="e.g., Focus on reducing defect-related returns from top vendors",
+        height=80,
+        help="Guide the AI analysis toward specific business questions",
+    )
+
+    if st.button(
+        "Generate Insights",
+        type="primary",
+        use_container_width=True,
+        disabled=not ai_api_key,
+    ):
+        with st.spinner("Analyzing returns data with Claude..."):
+            result = generate_recommendations(
+                api_key=ai_api_key,
+                user_instructions=ai_instructions,
+                num_recommendations=5,
+            )
+            if result["success"]:
+                st.session_state["ai_recommendations"] = result["recommendations"]
+                st.session_state["ai_error"] = None
+            else:
+                st.session_state["ai_recommendations"] = None
+                st.session_state["ai_error"] = result["error"]
+
+    if not ai_api_key:
+        st.caption("Enter an API key to unlock AI-powered recommendations")
+
 
 # ─────────────────────────────────────────────
 # Filtered data (no TTL — cache key = filter args)
@@ -555,10 +529,11 @@ df = get_data(
 # ─────────────────────────────────────────────
 # Tabs
 # ─────────────────────────────────────────────
-tab_exec, tab_ops, tab_product, tab_connect = st.tabs([
+tab_exec, tab_ops, tab_product, tab_ai, tab_connect = st.tabs([
     "⬡  OVERVIEW",
     "⚙  OPERATIONS",
     "◈  PRODUCTS",
+    "✦  AI INSIGHTS",
     "⟳  CONNECT DATA",
 ])
 
@@ -906,6 +881,116 @@ with tab_product:
         st.plotly_chart(fig_cat, use_container_width=True)
     else:
         st.info("No category data for current filters.")
+
+
+# ══════════════════════════════════════════════
+# AI INSIGHTS TAB
+# ══════════════════════════════════════════════
+with tab_ai:
+    st.markdown(
+        '<div class="section-label">AI-Powered Recommendations</div>',
+        unsafe_allow_html=True,
+    )
+
+    if st.session_state.get("ai_error"):
+        st.error(st.session_state["ai_error"])
+
+    _recs = st.session_state.get("ai_recommendations")
+
+    if _recs:
+        _priority_colors = {
+            "high": COLORS["red"],
+            "medium": COLORS["accent2"],
+            "low": COLORS["accent"],
+        }
+        _priority_icons = {
+            "high": "▲",
+            "medium": "◆",
+            "low": "▽",
+        }
+
+        for _rec in _recs:
+            _pri = _rec.get("priority", "medium")
+            _clr = _priority_colors.get(_pri, COLORS["accent2"])
+            _ico = _priority_icons.get(_pri, "◆")
+
+            st.markdown(
+                f"""
+            <div style="
+                background: {COLORS['surface']};
+                border: 1px solid {COLORS['border']};
+                border-left: 4px solid {_clr};
+                border-radius: 8px;
+                padding: 1.2rem 1.4rem;
+                margin-bottom: 1rem;
+            ">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem;">
+                    <div style="
+                        font-family:'IBM Plex Mono',monospace;
+                        font-size:0.9rem;font-weight:600;color:{_clr};
+                    ">{_ico} {_rec.get('title', 'Recommendation')}</div>
+                    <div style="
+                        font-family:'IBM Plex Mono',monospace;
+                        font-size:0.65rem;letter-spacing:0.12em;
+                        text-transform:uppercase;color:{_clr};
+                        background:{_clr}15;padding:0.2rem 0.6rem;border-radius:3px;
+                    ">{_pri} priority</div>
+                </div>
+                <div style="font-size:0.82rem;color:{COLORS['text']};line-height:1.6;margin-bottom:0.8rem;">
+                    {_rec.get('description', '')}
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.8rem;">
+                    <div style="
+                        background:#1c2030;border-radius:6px;padding:0.7rem 0.9rem;
+                    ">
+                        <div style="
+                            font-family:'IBM Plex Mono',monospace;font-size:0.65rem;
+                            letter-spacing:0.1em;color:{COLORS['dim']};
+                            text-transform:uppercase;margin-bottom:0.3rem;
+                        ">Estimated Impact</div>
+                        <div style="font-size:0.8rem;color:{COLORS['green']};font-weight:600;">
+                            {_rec.get('estimated_impact', 'N/A')}
+                        </div>
+                    </div>
+                    <div style="
+                        background:#1c2030;border-radius:6px;padding:0.7rem 0.9rem;
+                    ">
+                        <div style="
+                            font-family:'IBM Plex Mono',monospace;font-size:0.65rem;
+                            letter-spacing:0.1em;color:{COLORS['dim']};
+                            text-transform:uppercase;margin-bottom:0.3rem;
+                        ">Suggested Action</div>
+                        <div style="font-size:0.8rem;color:{COLORS['text']};">
+                            {_rec.get('suggested_action', 'N/A')}
+                        </div>
+                    </div>
+                </div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+
+    elif not st.session_state.get("ai_error"):
+        st.markdown(
+            f"""
+        <div style="
+            background:{COLORS['surface']};border:1px solid {COLORS['border']};
+            border-radius:8px;padding:2.5rem;text-align:center;color:{COLORS['dim']};
+        ">
+            <div style="font-size:2rem;margin-bottom:0.8rem;">✦</div>
+            <div style="
+                font-family:'IBM Plex Mono',monospace;font-size:0.85rem;
+                margin-bottom:0.5rem;color:{COLORS['text']};
+            ">AI-Powered Return Insights</div>
+            <div style="font-size:0.78rem;line-height:1.6;">
+                Enter your Anthropic API key in the sidebar and click
+                <strong style="color:{COLORS['accent']};">Generate Insights</strong>
+                to receive prioritized, data-driven recommendations for your returns operation.
+            </div>
+        </div>
+        """,
+            unsafe_allow_html=True,
+        )
 
 
 # ══════════════════════════════════════════════

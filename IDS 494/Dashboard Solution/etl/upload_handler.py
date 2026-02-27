@@ -17,6 +17,7 @@ import pandas as pd
 
 from config import DB_PATH
 from etl.schema import create_schema
+from etl.reason_normalizer import normalize as _normalize_reason_impl
 
 # ─────────────────────────────────────────────────────────────
 # Expected column definitions per source
@@ -137,23 +138,9 @@ def validate_upload(df: pd.DataFrame, source: str) -> tuple[bool, list[str], lis
 # Reason normalization (mirrors seed_mappings logic)
 # ─────────────────────────────────────────────────────────────
 
-_REASON_KEYWORDS = {
-    "Fit":              ["size", "fit", "small", "big", "tight", "loose", "short", "long"],
-    "Defect":           ["defect", "broken", "damage", "crack", "fault", "malfunction", "stopped working"],
-    "Not as described": ["expected", "described", "different", "color", "look", "photo", "listing"],
-    "Changed mind":     ["changed", "mind", "no longer", "mistake", "order by mistake", "gifting"],
-    "Shipping damage":  ["shipping", "transit", "crushed", "package", "arrived broken"],
-}
-
-
 def _normalize_reason(raw: str) -> str:
-    if not raw or not isinstance(raw, str):
-        return "Other"
-    low = raw.lower()
-    for normalized, keywords in _REASON_KEYWORDS.items():
-        if any(kw in low for kw in keywords):
-            return normalized
-    return "Other"
+    """Delegate to shared reason normalizer (backward-compatible wrapper)."""
+    return _normalize_reason_impl(raw)
 
 
 # ─────────────────────────────────────────────────────────────

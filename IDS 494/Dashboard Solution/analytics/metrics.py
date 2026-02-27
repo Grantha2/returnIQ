@@ -50,6 +50,43 @@ def header_kpis() -> dict:
     }
 
 
+def match_confidence() -> dict:
+    """
+    Compute join-completeness confidence from fact_returns view.
+
+    Returns a dict with:
+        confidence_pct  - % of returns with all 3 sources matched
+        matched         - count of fully-matched returns
+        total           - total returns in fact view
+        per_source      - dict with pct for has_pos, has_accounting, has_inspection
+    """
+    q = """
+        SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN has_pos = 1 AND has_accounting = 1 AND has_inspection = 1
+                THEN 1 ELSE 0 END) AS matched,
+            SUM(has_pos) * 100.0 / NULLIF(COUNT(*), 0) AS pct_pos,
+            SUM(has_accounting) * 100.0 / NULLIF(COUNT(*), 0) AS pct_accounting,
+            SUM(has_inspection) * 100.0 / NULLIF(COUNT(*), 0) AS pct_inspection
+        FROM fact_returns
+    """
+    row = load_df(q).iloc[0]
+    total = int(row["total"]) if row["total"] else 0
+    matched = int(row["matched"]) if row["matched"] else 0
+    confidence_pct = round(matched / total * 100, 1) if total else 0.0
+
+    return {
+        "confidence_pct": confidence_pct,
+        "matched": matched,
+        "total": total,
+        "per_source": {
+            "pos": round(float(row["pct_pos"] or 0), 1),
+            "accounting": round(float(row["pct_accounting"] or 0), 1),
+            "inspection": round(float(row["pct_inspection"] or 0), 1),
+        },
+    }
+
+
 def weekly_return_rate() -> pd.DataFrame:
     q = """
         SELECT
