@@ -1,0 +1,21 @@
+RAW_REASON_MAP = {
+    "wrong size": "Fit",
+    "too big": "Fit",
+    "too small": "Fit",
+    "doesnt fit": "Fit",
+    "broken on arrival": "Defect",
+    "defective product": "Defect",
+    "stopped working": "Defect",
+    "quality issue": "Defect",
+    "not what i expected": "Not as described",
+    "looks different": "Not as described",
+    "color wrong": "Not as described",
+    "changed my mind": "Changed mind",
+    "no longer needed": "Changed mind",
+    "ordered by mistake": "Changed mind",
+    "damaged in shipping": "Shipping damage",
+    "package crushed": "Shipping damage",
+    "other": "Other",
+    "gifting issue": "Other",
+}
+
